@@ -42,8 +42,9 @@ go run ./cmd/catalogverify `
   --public-key dYf+pcg4qMRrRNf3YER/DsA9yZ8NP6EmszQ41gxUE98=
 ```
 
-The catalog repository vendors `internal/catalog` and these commands in its
-`tools/` folder; copy changes there after editing them here.
+The catalog repository runs these commands pinned to a commit of this repository
+(`FRAMEMARKET_TOOLS_VERSION` in its workflows); bump that commit there after
+changing them here.
 
 ## Build
 

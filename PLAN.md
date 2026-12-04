@@ -228,8 +228,9 @@ publishes `catalog.json` and `catalog.sig` to
 `https://cryorig.github.io/FrameMarket-Catalog/` on every push to `main`. The
 sequence is the commit timestamp. The publish workflow refuses a key that does
 not match the pinned public key (`dYf+pcg4qMRrRNf3YER/DsA9yZ8NP6EmszQ41gxUE98=`)
-and a sequence older than the live one. Validation and signing tools are vendored
-in the catalog repository's `tools/` until this repository is public.
+and a sequence older than the live one. The catalog workflows run this
+repository's `cmd/offercheck`, `cmd/catalogbuild` and `cmd/catalogverify` pinned
+to a commit (`FRAMEMARKET_TOOLS_VERSION`).
 
 On the device, the service:
 
