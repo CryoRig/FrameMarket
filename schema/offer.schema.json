@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FrameMarket offer",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "id", "name", "summary", "description", "author", "license",
+    "homepage", "categories", "arch", "stage", "version", "source", "install",
+    "detect", "permissions"
+  ],
+  "properties": {
+    "schema": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)+$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 180 },
+    "description": { "type": "string", "minLength": 1 },
+    "author": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "github"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "github": { "type": "string", "pattern": "^[A-Za-z0-9-]+$" }
+      }
+    },
+    "license": { "type": "string", "minLength": 1 },
+    "homepage": { "type": "string", "format": "uri", "pattern": "^https://" },
+    "categories": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" }
+    },
+    "arch": { "enum": ["aarch64", "x86_64"] },
+    "stage": { "enum": ["auto", "alpha", "beta", "rc", "stable"] },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$" },
+    "status": { "enum": ["active", "replaced", "withdrawn"] },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["release", "tag", "commit", "flatpak"] },
+        "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+        "tag": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+        "files": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/file" }
+        },
+        "remote": { "type": "string" },
+        "app": { "type": "string" },
+        "branch": { "type": "string" },
+        "scope": { "enum": ["user"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "release" } }, "required": ["type"] },
+          "then": { "required": ["repo", "tag", "commit", "files"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "tag" } }, "required": ["type"] },
+          "then": { "required": ["repo", "tag", "commit"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "commit" } }, "required": ["type"] },
+          "then": { "required": ["repo", "commit"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "flatpak" } }, "required": ["type"] },
+          "then": { "required": ["app"] }
+        }
+      ]
+    },
+    "install": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method"],
+      "properties": {
+        "method": { "enum": ["appimage", "flatpak", "archive", "script", "wizard"] },
+        "file": { "type": "string" },
+        "target": { "type": "string" },
+        "strip_components": { "type": "integer", "minimum": 0 },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "run": { "type": "array", "items": { "type": "string" },
+          "minItems": 1 },
+        "remote": { "type": "string" },
+        "app": { "type": "string" },
+        "branch": { "type": "string" },
+        "commit": { "type": "string" },
+        "scope": { "enum": ["user"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "method": { "enum": ["appimage", "archive", "script"] } }, "required": ["method"] },
+          "then": { "required": ["file"] }
+        },
+        {
+          "if": { "properties": { "method": { "const": "archive" } }, "required": ["method"] },
+          "then": { "properties": { "steps": { "minItems": 1 } }, "required": ["steps"] }
+        },
+        {
+          "if": { "properties": { "method": { "const": "flatpak" } }, "required": ["method"] },
+          "then": { "required": ["app"] }
+        }
+      ]
+    },
+    "detect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["file", "flatpak", "command"] },
+        "path": { "type": "string" },
+        "app": { "type": "string" },
+        "run": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "version": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run", "match"],
+          "properties": {
+            "run": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "match": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "file" } }, "required": ["type"] },
+          "then": { "required": ["path"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "flatpak" } }, "required": ["type"] },
+          "then": { "required": ["app"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "command" } }, "required": ["type"] },
+          "then": { "required": ["run"] }
+        }
+      ]
+    },
+    "actions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "uninstall": { "$ref": "#/$defs/action" },
+        "launch": { "$ref": "#/$defs/commandAction" },
+        "configure": { "$ref": "#/$defs/commandAction" },
+        "update": { "$ref": "#/$defs/action" }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["admin", "background_service", "downloads_during_install", "notes"],
+      "properties": {
+        "admin": { "type": "boolean" },
+        "background_service": { "type": "boolean" },
+        "downloads_during_install": { "type": "boolean" },
+        "notes": { "type": "string" }
+      }
+    },
+    "replaced_by": { "$ref": "#/$defs/replacement" },
+    "replaces": { "type": "array", "items": { "$ref": "#/$defs/replacement" } }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "url", "sha256", "size"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "size": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run"],
+      "properties": {
+        "explain": { "type": "string" },
+        "run": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "cwd": { "type": "string" },
+        "admin": { "type": "boolean" }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "manual": { "type": "string" },
+        "unsupported": { "type": "boolean" }
+      },
+      "oneOf": [
+        { "required": ["steps"] },
+        { "required": ["manual"] },
+        { "required": ["unsupported"] }
+      ]
+    },
+    "commandAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "manual": { "type": "string" },
+        "unsupported": { "type": "boolean" }
+      },
+      "oneOf": [
+        { "required": ["run"] },
+        { "required": ["steps"] },
+        { "required": ["manual"] },
+        { "required": ["unsupported"] }
+      ]
+    },
+    "replacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "reason": { "type": "string" },
+        "date": { "type": "string", "format": "date" },
+        "takeover": { "enum": ["in_place", "reinstall", "manual"] },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

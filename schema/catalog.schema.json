@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FrameMarket published catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "sequence", "offers"],
+  "properties": {
+    "schema": { "const": 1 },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "offers": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "offer.schema.json" }
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": { "$ref": "compat.schema.json" }
+    }
+  }
+}

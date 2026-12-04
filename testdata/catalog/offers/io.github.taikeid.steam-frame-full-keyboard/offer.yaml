@@ -1,0 +1,55 @@
+schema: 1
+id: io.github.taikeid.steam-frame-full-keyboard
+name: Full Keyboard for Steam Frame
+summary: A full-size alternative to Steam Frame's built-in virtual keyboard.
+description: |
+  Adds a full-size virtual keyboard for Steam Frame, including navigation keys,
+  a numpad, modifier keys, multiple languages, dictation and swipe typing.
+author:
+  name: TaiKeid
+  github: TaiKeid
+license: MIT
+homepage: https://github.com/TaiKeid/steam-frame-full-keyboard
+categories: [accessibility, utility]
+arch: aarch64
+stage: stable
+version: 0.20.0
+
+source:
+  type: release
+  repo: TaiKeid/steam-frame-full-keyboard
+  tag: 0.20.0
+  commit: 919bdfe8ca1091c84a9dc71f18e6672c12b40e61
+  files:
+    - name: framekeyboard-0.20.0-aarch64.tar.gz
+      url: https://github.com/TaiKeid/steam-frame-full-keyboard/releases/download/0.20.0/framekeyboard-0.20.0-aarch64.tar.gz
+      sha256: 6ee0436bbc4d7ecd3b3cf306a8ef7d9511d3f5b8ec42f0d43c2bfafc5c172fa3
+      size: 63737944
+
+install:
+  method: archive
+  file: framekeyboard-0.20.0-aarch64.tar.gz
+  strip_components: 0
+  steps:
+    - explain: Installs for your user, adds a desktop launcher, and does not enable autostart or modify Steam files.
+      run: [/usr/bin/bash, install.sh]
+      cwd: "${WORKDIR}/framekeyboard-0.20.0-aarch64"
+
+detect:
+  type: file
+  path: "${HOME}/.local/bin/framekeyboard"
+  version:
+    run: ["${HOME}/.local/bin/framekeyboard", --version]
+    match: 'framekeyboard (\S+)'
+
+actions:
+  uninstall:
+    steps:
+      - explain: Removes the app while preserving its user settings.
+        run: [/usr/bin/bash, "${HOME}/.local/share/framekeyboard/current/uninstall.sh", --yes]
+
+permissions:
+  admin: false
+  background_service: false
+  downloads_during_install: false
+  notes: Installs only under the user's home directory.

@@ -1,0 +1,7 @@
+# Local build outputs and signing material; never commit keys.
+/framemarket
+/framemarket-*
+catalog.json
+catalog.sig
+*.b64
+fm_*.der

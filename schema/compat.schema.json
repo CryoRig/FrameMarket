@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FrameMarket compatibility data",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["reports"],
+  "properties": {
+    "incompatible_with": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)+$" },
+          "reason": { "type": "string" },
+          "report": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "reports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "version", "steamos", "date"],
+        "properties": {
+          "status": { "enum": ["tested", "caveats", "broken"] },
+          "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$" },
+          "steamos": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$" },
+          "build": { "type": "string" },
+          "steam_client": { "type": "string" },
+          "date": { "type": "string", "format": "date" },
+          "notes": { "type": "string" },
+          "report": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  }
+}

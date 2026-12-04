@@ -1,0 +1,14 @@
+[Unit]
+Description=FrameMarket Steam UI prototype
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/framemarket
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
