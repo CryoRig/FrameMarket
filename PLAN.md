@@ -243,8 +243,11 @@ On the device, the service:
 The client supports archive installs, AppImage placement under the user's home
 directory, pinned script assets with an in-tab preview, and user-scoped Flatpak
 install/update/detect/uninstall at a pinned commit. Wizard offers can stage a
-pinned asset, run preparation steps and launch the offer's setup command; a
-visible wizard test inside the headset remains outstanding.
+pinned asset, run preparation steps and launch the offer's setup command. The
+Full Keyboard 0.20.0 AppImage wizard was visibly tested on the Frame and exited
+successfully; the app was already installed from the archive, so a clean install
+was not tested. Direct launch worked, so the FUSE fallback was not exercised on
+device (its retry behavior is covered by unit tests).
 
 ### Catalog repository layout
 
@@ -366,7 +369,7 @@ replaces:
 | flatpak | `source.remote` (optional HTTPS repository URL), `install.remote` (configured remote name; defaults to Flathub unless a URL is supplied), `app` (for example `org.example.App`), optional `branch`, `commit` (required pinned Flatpak commit), `scope: user`. Install, update, detect and uninstall are handled by FrameMarket through `flatpak`. |
 | archive | `file`, optional `strip_components`, `steps` run inside `${WORKDIR}`. |
 | script | `file` (downloaded asset whose size and checksum are verified), `steps`. The offer card can show the pinned script before installing. |
-| wizard | optional pinned `file` and/or preparation `steps`, plus a `run` command for the offer's setup wizard; `detect` decides whether setup succeeded. The command runs as the service user and inherits its desktop-session environment. If the command directly runs the pinned `.AppImage` and FUSE is missing, FrameMarket retries with `--appimage-extract-and-run`. Visible GUI behavior still needs a device test. |
+| wizard | optional pinned `file` and/or preparation `steps`, plus a `run` command for the offer's setup wizard; `detect` decides whether setup succeeded. The command runs as the service user and inherits its desktop-session environment. If the command directly runs the pinned `.AppImage` and FUSE is missing, FrameMarket retries with `--appimage-extract-and-run`. Full Keyboard's GUI was visibly tested on device on 2026-12-05; the FUSE retry was not needed. |
 
 ### Detection
 
@@ -440,5 +443,5 @@ Reports arrive through an issue form. A maintainer (or a bot after approval) tur
 
 - **Service language: Go** (decided 2026-12-04). A single static `linux/arm64` binary, cross-compiled from Windows, independent of the system Python.
 - **Wizards: experiment.** Offer developers choose their wizard style. When picking the first test offers, include several wizard styles (GTK/Qt window, terminal, browser-based) and work out how each is shown in the headset.
-- **Wizard test candidate:** Full Keyboard 0.20.0's AppImage installer. It has not been tested; verify the conflicting checksum values published for that AppImage before downloading or running it.
+- **Wizard test candidate:** Full Keyboard 0.20.0's AppImage installer. The downloaded asset matched GitHub's release API SHA-256; its GUI appeared on the Frame and the user completed the wizard successfully on 2026-12-05. The app was already installed at version 0.20.0, so this did not test a clean install. The direct launch succeeded without exercising the FUSE retry.
 - **Catalog hosting: GitHub Pages only** (decided 2026-12-04). The catalog repo serves `catalog.json`, its signature and the reviewed artwork. No release-asset fallback and no custom domain for now. If hosting ever has to move: release a FrameMarket update that supports both locations, then switch over.
