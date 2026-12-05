@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	debugEndpoint = "http://127.0.0.1:8080/json/list"
-	targetTitle   = "SharedJSContext"
-	pollInterval  = 3 * time.Second
+	debugEndpoint            = "http://127.0.0.1:8080/json/list"
+	targetTitle              = "SharedJSContext"
+	pollInterval             = 3 * time.Second
+	installDetectionInterval = 15 * time.Second
 )
 
 type app struct {
@@ -171,6 +172,7 @@ func monitorTarget(ctx context.Context, conn *cdpConn, lastStatus *string, appli
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	pushedGeneration := -1
+	var lastDetection time.Time
 
 	for {
 		status, injected, err := conn.ensureInjected(ctx)
@@ -181,11 +183,20 @@ func monitorTarget(ctx context.Context, conn *cdpConn, lastStatus *string, appli
 		if injected {
 			pushedGeneration = -1
 		}
-		if _, generation, _ := application.store.Snapshot(); generation != pushedGeneration && (injected || status == injectedStatus) {
-			if err := conn.pushCatalog(ctx, application); err != nil {
-				log.Printf("push catalog to page: %v", err)
-			} else {
-				pushedGeneration = generation
+		if current, generation, _ := application.store.Snapshot(); injected || status == injectedStatus {
+			if generation != pushedGeneration {
+				if err := conn.pushCatalog(ctx, application); err != nil {
+					log.Printf("push catalog to page: %v", err)
+				} else {
+					pushedGeneration = generation
+					lastDetection = time.Now()
+				}
+			} else if time.Since(lastDetection) >= installDetectionInterval {
+				if err := conn.refreshOfferStates(ctx, current, true); err != nil {
+					log.Printf("refresh offer install detection: %v", err)
+				} else {
+					lastDetection = time.Now()
+				}
 			}
 		}
 		action, err := conn.takeOfferAction(ctx)

@@ -15,6 +15,9 @@ Flatpaks, and can launch an offer-provided setup wizard. Each offer's own
 user-scoped install and uninstall steps are run.
 Action buttons immediately show a busy state and disable repeat clicks; the
 service picks up queued actions on its existing three-second polling cycle.
+Installed states are rechecked approximately every 15 seconds, including changes
+made by external installers or removal outside FrameMarket. Unchanged detection
+does not clear action feedback or script previews, and running actions are skipped.
 
 Run `go test ./...` and `go vet ./...` before building. The embedded UI regression
 test also uses Node.js when available (otherwise that test is skipped).

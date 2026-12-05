@@ -239,6 +239,7 @@ On the device, the service:
 - caches the last accepted catalog in `~/.local/state/framemarket/`;
 - renders every offer with a compatibility badge for the device's SteamOS `VERSION_ID` and blocks install only for a known `broken` report or an installed conflicting offer;
 - replaces an outdated injected tab script after a service update.
+- rechecks install detection approximately every 15 seconds without requiring a catalog change, so external installs and removals update the listing; unchanged results preserve action feedback and script previews.
 
 The client supports archive installs, AppImage placement under the user's home
 directory, pinned script assets with an in-tab preview, and user-scoped Flatpak

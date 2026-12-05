@@ -3,13 +3,207 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/CryoRig/FrameMarket/internal/catalog"
 )
+
+func TestMonitorTargetRefreshesExternalInstallation(t *testing.T) {
+	detectPath := filepath.Join(t.TempDir(), "installed-app")
+	application := &app{store: &catalogStore{current: &catalog.Catalog{
+		Offers: []catalog.Offer{{
+			ID:     "io.github.example.external",
+			Detect: catalog.Detect{Type: "file", Path: detectPath},
+		}},
+	}}}
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	conn := &cdpConn{ws: &webSocket{conn: client, read: bufio.NewReader(client)}}
+	peer := &webSocket{conn: server, read: bufio.NewReader(server)}
+	type offerState struct {
+		Installed bool   `json:"installed"`
+		Status    string `json:"status"`
+	}
+	states := make(chan offerState, 4)
+	serverErrors := make(chan error, 1)
+	go func() {
+		for {
+			data, err := peer.readMessage()
+			if err != nil {
+				serverErrors <- err
+				return
+			}
+			var request struct {
+				ID     int `json:"id"`
+				Params struct {
+					Expression string `json:"expression"`
+				} `json:"params"`
+			}
+			if err := json.Unmarshal(data, &request); err != nil {
+				serverErrors <- err
+				return
+			}
+			expression := request.Params.Expression
+			var value any = true
+			var update *offerState
+			switch {
+			case expression == injectionCheck():
+				value = map[string]bool{"installed": true}
+			case strings.Contains(expression, "const action = state.action"):
+				value = ""
+			case strings.Contains(expression, "state.offers["):
+				_, assignment, ok := strings.Cut(expression, "const next = ")
+				if !ok {
+					serverErrors <- errors.New("missing offer-state assignment")
+					return
+				}
+				stateJSON, _, _ := strings.Cut(assignment, ";")
+				update = &offerState{}
+				if err := json.Unmarshal([]byte(stateJSON), update); err != nil {
+					serverErrors <- err
+					return
+				}
+			}
+			if err := peer.writeJSON(map[string]any{
+				"id":     request.ID,
+				"result": map[string]any{"result": map[string]any{"value": value}},
+			}); err != nil {
+				serverErrors <- err
+				return
+			}
+			if update != nil {
+				states <- *update
+			}
+		}
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		status := ""
+		done <- monitorTarget(ctx, conn, &status, application)
+	}()
+	waitForState := func(installed bool) {
+		t.Helper()
+		timer := time.NewTimer(installDetectionInterval + 2*pollInterval)
+		defer timer.Stop()
+		for {
+			select {
+			case state := <-states:
+				if state.Installed == installed {
+					want := "Not installed"
+					if installed {
+						want = "Installed"
+					}
+					if state.Status != want {
+						t.Fatalf("status = %q, want %q", state.Status, want)
+					}
+					return
+				}
+			case err := <-serverErrors:
+				t.Fatalf("fake CDP server: %v", err)
+			case err := <-done:
+				t.Fatalf("monitor ended before state refresh: %v", err)
+			case <-timer.C:
+				t.Fatalf("external installed=%v was not reflected within %s", installed, installDetectionInterval+2*pollInterval)
+			}
+		}
+	}
+	waitForState(false)
+	if err := os.WriteFile(detectPath, []byte("app"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(true)
+	if err := os.Remove(detectPath); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(false)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("monitor shutdown: %v", err)
+	}
+}
+
+func TestInstallDetectionPreservesBusyAndActionFeedback(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required to exercise offer-state updates")
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	conn := &cdpConn{ws: &webSocket{conn: client, read: bufio.NewReader(client)}}
+	peer := &webSocket{conn: server, read: bufio.NewReader(server)}
+	expressions := make(chan string, 1)
+	go func() {
+		defer server.Close()
+		data, err := peer.readMessage()
+		if err != nil {
+			return
+		}
+		var request struct {
+			ID     int `json:"id"`
+			Params struct {
+				Expression string `json:"expression"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(data, &request) != nil {
+			return
+		}
+		expressions <- request.Params.Expression
+		_ = peer.writeJSON(map[string]any{
+			"id":     request.ID,
+			"result": map[string]any{"result": map[string]any{"value": true}},
+		})
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.writeOfferState(ctx, "app", map[string]any{
+		"installed": true, "version": "0.20.0", "busy": false,
+		"status": "Installed 0.20.0", "detectionError": false,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+		const assert = require('node:assert/strict');
+		const vm = require('node:vm');
+		for (const [previous, changed] of [
+			[{installed: true, version: '0.20.0', status: 'Action failed: test', script: 'preview'}, false],
+			[{installed: false, version: '', busy: true, status: 'Installing'}, false],
+			[{installed: false, version: '', status: 'Not installed', script: 'preview'}, true],
+			[{installed: true, version: '0.20.0', detectionError: true, status: 'Install detection failed: test'}, true],
+		]) {
+			let refreshes = 0;
+			const state = {offers: {app: previous}, refresh() { refreshes++; }};
+			assert.equal(vm.runInNewContext(process.env.FM_STATE_EXPRESSION,
+				{window: {__FrameMarketPrototype: state}}), true);
+			assert.equal(refreshes, changed ? 1 : 0);
+			if (!changed) assert.equal(state.offers.app, previous);
+			else {
+				assert.equal(state.offers.app.installed, true);
+				assert.equal(state.offers.app.status, 'Installed 0.20.0');
+				assert.equal(state.offers.app.detectionError, false);
+				assert.equal(state.offers.app.script, previous.script);
+			}
+		}
+	`
+	command := exec.Command(node, "-e", script)
+	command.Env = append(os.Environ(), "FM_STATE_EXPRESSION="+<-expressions)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("offer detection state regression: %v\n%s", err, output)
+	}
+}
 
 func TestReadMessageUnmaskedText(t *testing.T) {
 	client, server := net.Pipe()

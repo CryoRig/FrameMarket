@@ -45,9 +45,14 @@ func (c *cdpConn) takeOfferAction(ctx context.Context) (string, error) {
 }
 
 func (c *cdpConn) setOfferState(ctx context.Context, offerID, status string, busy, installed bool, version string) error {
-	state, err := json.Marshal(map[string]any{
+	return c.writeOfferState(ctx, offerID, map[string]any{
 		"status": status, "busy": busy, "installed": installed, "version": version,
-	})
+		"detectionError": false,
+	}, false)
+}
+
+func (c *cdpConn) writeOfferState(ctx context.Context, offerID string, state map[string]any, detectionOnly bool) error {
+	payload, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -58,7 +63,15 @@ func (c *cdpConn) setOfferState(ctx context.Context, offerID, status string, bus
 	expression := `(() => {
 		const state = window.__FrameMarketPrototype;
 		if (!state) return false;
-		state.offers[` + string(id) + `] = ` + string(state) + `;
+		const previous = state.offers[` + string(id) + `];
+		const next = ` + string(payload) + `;
+		if (` + fmt.Sprint(detectionOnly) + ` && previous) {
+			if (previous.busy) return true;
+			if (previous.installed === next.installed && previous.version === next.version
+				&& !!previous.detectionError === next.detectionError
+				&& (!next.detectionError || previous.status === next.status)) return true;
+		}
+		state.offers[` + string(id) + `] = { ...previous, ...next };
 		if (typeof state.refresh === 'function') state.refresh();
 		return true;
 	})()`
@@ -132,6 +145,10 @@ func (c *cdpConn) pushCatalog(ctx context.Context, application *app) error {
 	if !updated {
 		return errors.New("FrameMarket page state is no longer available")
 	}
+	return c.refreshOfferStates(ctx, current, false)
+}
+
+func (c *cdpConn) refreshOfferStates(ctx context.Context, current *catalog.Catalog, onlyChanges bool) error {
 	if current == nil {
 		return nil
 	}
@@ -150,7 +167,10 @@ func (c *cdpConn) pushCatalog(ctx context.Context, application *app) error {
 		if c.isRunning(offer.ID) {
 			continue
 		}
-		if err := c.setOfferState(ctx, offer.ID, status, false, installed, version); err != nil {
+		if err := c.writeOfferState(ctx, offer.ID, map[string]any{
+			"status": status, "busy": false, "installed": installed, "version": version,
+			"detectionError": detectErr != nil,
+		}, onlyChanges); err != nil {
 			return err
 		}
 	}
