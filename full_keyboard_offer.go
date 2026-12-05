@@ -547,6 +547,10 @@ func installOffer(ctx context.Context, offer catalog.Offer, report func(string))
 		}
 		report("Starting the setup wizard…")
 		output, err := runOfferCommand(ctx, offer.Install.Run, "", home, workDir, offer)
+		if fallback := appImageFallbackCommand(offer.Install.Run, output, asset.Name, home, workDir, offer); len(fallback) > 0 {
+			report("AppImage could not mount; retrying with its extraction mode…")
+			output, err = runOfferCommand(ctx, fallback, "", home, workDir, offer)
+		}
 		if err != nil {
 			return fmt.Errorf("setup wizard failed: %w: %s", err, strings.TrimSpace(string(output)))
 		}
@@ -557,6 +561,34 @@ func installOffer(ctx context.Context, offer catalog.Offer, report func(string))
 }
 
 const maxScriptPreviewSize = int64(1 << 20)
+
+func appImageFallbackCommand(command []string, output []byte, assetName, home, workDir string, offer catalog.Offer) []string {
+	if len(command) == 0 || !strings.EqualFold(filepath.Ext(assetName), ".AppImage") {
+		return nil
+	}
+	if !strings.Contains(strings.ToLower(string(output)), "fuse") {
+		return nil
+	}
+	executable, err := expandOfferValue(command[0], home, workDir, offer)
+	if err != nil {
+		return nil
+	}
+	expected := filepath.Join(workDir, filepath.Base(assetName))
+	if !filepath.IsAbs(executable) || !sameFilePath(executable, expected) {
+		return nil
+	}
+	for _, arg := range command[1:] {
+		if arg == "--appimage-extract-and-run" {
+			return nil
+		}
+	}
+	fallback := append([]string(nil), command...)
+	return append(fallback, "--appimage-extract-and-run")
+}
+
+func sameFilePath(left, right string) bool {
+	return filepath.Clean(left) == filepath.Clean(right)
+}
 
 func placeAppImage(source, target, home string, offer catalog.Offer) error {
 	expandedTarget, err := expandOfferValue(target, home, "", offer)

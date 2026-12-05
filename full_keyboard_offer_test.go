@@ -231,6 +231,26 @@ func TestFindFlatpakBranch(t *testing.T) {
 	}
 }
 
+func TestAppImageFallbackRequiresFUSEFailureAndPinnedExecutable(t *testing.T) {
+	home, workDir := t.TempDir(), t.TempDir()
+	offer := catalog.Offer{ID: "io.github.example.wizard", Version: "1.0.0"}
+	command := []string{"${WORKDIR}/installer.AppImage"}
+	output := []byte("AppImages require FUSE to run.")
+	fallback := appImageFallbackCommand(command, output, "installer.AppImage", home, workDir, offer)
+	if len(fallback) != 2 || fallback[1] != "--appimage-extract-and-run" {
+		t.Fatalf("AppImage fallback command = %v", fallback)
+	}
+	if got := appImageFallbackCommand(command, []byte("wizard failed"), "installer.AppImage", home, workDir, offer); len(got) != 0 {
+		t.Fatalf("non-FUSE failure retried: %v", got)
+	}
+	if got := appImageFallbackCommand([]string{"/tmp/unpinned.AppImage"}, output, "installer.AppImage", home, workDir, offer); len(got) != 0 {
+		t.Fatalf("unrelated AppImage command retried: %v", got)
+	}
+	if got := appImageFallbackCommand(command, output, "installer.tar.gz", home, workDir, offer); len(got) != 0 {
+		t.Fatalf("non-AppImage asset retried: %v", got)
+	}
+}
+
 func TestWizardCommandHelperProcess(t *testing.T) {
 	outputPath := os.Getenv("FM_WIZARD_TEST_OUTPUT")
 	if outputPath == "" {

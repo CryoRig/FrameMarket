@@ -366,7 +366,7 @@ replaces:
 | flatpak | `source.remote` (optional HTTPS repository URL), `install.remote` (configured remote name; defaults to Flathub unless a URL is supplied), `app` (for example `org.example.App`), optional `branch`, `commit` (required pinned Flatpak commit), `scope: user`. Install, update, detect and uninstall are handled by FrameMarket through `flatpak`. |
 | archive | `file`, optional `strip_components`, `steps` run inside `${WORKDIR}`. |
 | script | `file` (downloaded asset whose size and checksum are verified), `steps`. The offer card can show the pinned script before installing. |
-| wizard | optional pinned `file` and/or preparation `steps`, plus a `run` command for the offer's setup wizard; `detect` decides whether setup succeeded. The command runs as the service user and inherits its desktop-session environment. Visible GUI behavior still needs a device test. |
+| wizard | optional pinned `file` and/or preparation `steps`, plus a `run` command for the offer's setup wizard; `detect` decides whether setup succeeded. The command runs as the service user and inherits its desktop-session environment. If the command directly runs the pinned `.AppImage` and FUSE is missing, FrameMarket retries with `--appimage-extract-and-run`. Visible GUI behavior still needs a device test. |
 
 ### Detection
 
