@@ -141,11 +141,13 @@ func TestCatalogStoreRejectsTamperedCache(t *testing.T) {
 
 func TestParseOfferAction(t *testing.T) {
 	for action, want := range map[string]bool{
-		"install:io.github.example.tool":   true,
-		"uninstall:io.github.example.tool": true,
-		"launch:io.github.example.tool":    false,
-		"install:":                         false,
-		"install":                          false,
+		"install:io.github.example.tool":     true,
+		"update:io.github.example.tool":      true,
+		"uninstall:io.github.example.tool":   true,
+		"show-script:io.github.example.tool": true,
+		"launch:io.github.example.tool":      false,
+		"install:":                           false,
+		"install":                            false,
 	} {
 		if _, _, ok := parseOfferAction(action); ok != want {
 			t.Errorf("parseOfferAction(%q) ok = %v, want %v", action, ok, want)

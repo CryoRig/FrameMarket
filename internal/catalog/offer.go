@@ -15,14 +15,18 @@ import (
 )
 
 var (
-	offerIDPattern  = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
-	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	commitPattern   = regexp.MustCompile(`^[a-f0-9]{40}$`)
-	hashPattern     = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	versionPattern  = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$`)
-	variablePattern = regexp.MustCompile(`\$\{([^}]+)\}`)
-	categoryPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	githubPattern   = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	offerIDPattern       = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+	repoPattern          = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	commitPattern        = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	flatpakCommitPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	flatpakIDPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]+$`)
+	flatpakNamePattern   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	flatpakBranchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	hashPattern          = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	versionPattern       = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$`)
+	variablePattern      = regexp.MustCompile(`\$\{([^}]+)\}`)
+	categoryPattern      = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	githubPattern        = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 )
 
 var allowedVariables = map[string]bool{
@@ -270,6 +274,18 @@ func ValidateOffer(offer Offer) error {
 	if err := validateDetect(offer.Detect); err != nil {
 		return err
 	}
+	if offer.Install.Method == "flatpak" &&
+		(offer.Detect.Type != "flatpak" || offer.Detect.App != offer.Install.App ||
+			offer.Source.App != offer.Install.App) {
+		return errors.New("flatpak install, source, and detection app ids must match")
+	}
+	if offer.Install.Method == "flatpak" && offer.Source.Branch != "" &&
+		offer.Install.Branch != "" && offer.Source.Branch != offer.Install.Branch {
+		return errors.New("flatpak source.branch and install.branch must match")
+	}
+	if offer.Detect.Type == "flatpak" && offer.Install.Method != "flatpak" {
+		return errors.New("flatpak detection requires a flatpak install method")
+	}
 	if err := validateActions(offer.Actions); err != nil {
 		return err
 	}
@@ -418,11 +434,19 @@ func validateSource(source Source) error {
 			return errors.New("commit sources must not use a tag")
 		}
 	case "flatpak":
-		if strings.TrimSpace(source.App) == "" {
+		if !flatpakIDPattern.MatchString(source.App) {
 			return errors.New("flatpak sources require source.app")
 		}
 		if source.Scope != "" && source.Scope != "user" {
 			return errors.New("source.scope must be user")
+		}
+		if source.Remote != "" {
+			if err := validateHTTPSURL("source.remote", source.Remote); err != nil {
+				return err
+			}
+		}
+		if source.Branch != "" && !flatpakBranchPattern.MatchString(source.Branch) {
+			return errors.New("source.branch is invalid")
 		}
 	default:
 		return fmt.Errorf("unsupported source.type %q", source.Type)
@@ -448,24 +472,65 @@ func validateSource(source Source) error {
 }
 
 func validateInstall(install Install, source Source) error {
+	if install.Method != "wizard" && len(install.Run) > 0 {
+		return errors.New("install.run is only supported for wizard installs")
+	}
 	switch install.Method {
 	case "appimage", "archive", "script", "wizard":
 		if install.File == "" && install.Method != "wizard" {
 			return fmt.Errorf("install.file is required for %s installs", install.Method)
 		}
-		if (install.Method == "appimage" || install.Method == "archive") &&
-			install.File != "" && !hasSourceFile(source.Files, install.File) {
+		if install.File != "" && !hasSourceFile(source.Files, install.File) {
 			return fmt.Errorf("install.file %q is not declared in source.files", install.File)
 		}
 		if install.Method == "archive" && len(install.Steps) == 0 {
 			return errors.New("archive installs require at least one install step")
 		}
+		if install.Method == "appimage" {
+			if !strings.HasPrefix(install.Target, "${HOME}/") || filepath.Clean(install.Target) == "${HOME}" {
+				return errors.New("appimage installs require install.target under ${HOME}")
+			}
+			if strings.Contains(install.Target, `\`) {
+				return errors.New("appimage install.target must use slash-separated paths")
+			}
+			for _, component := range strings.Split(strings.TrimPrefix(install.Target, "${HOME}/"), "/") {
+				if component == "" || component == "." || component == ".." {
+					return errors.New("appimage install.target must be a file path under ${HOME}")
+				}
+			}
+		}
+		if install.Method == "script" && len(install.Steps) == 0 {
+			return errors.New("script installs require at least one install step")
+		}
+		if install.Method == "wizard" {
+			if len(install.Run) == 0 {
+				return errors.New("wizard installs require install.run")
+			}
+			if install.File == "" && len(install.Steps) == 0 {
+				return errors.New("wizard installs require a pinned file or preparation steps")
+			}
+			if err := validateCommand(install.Run); err != nil {
+				return fmt.Errorf("install.run: %w", err)
+			}
+		}
 	case "flatpak":
-		if install.App == "" {
-			return errors.New("flatpak installs require install.app")
+		if !flatpakIDPattern.MatchString(install.App) {
+			return errors.New("flatpak installs require a valid install.app")
 		}
 		if install.Scope != "" && install.Scope != "user" {
 			return errors.New("install.scope must be user")
+		}
+		if !flatpakCommitPattern.MatchString(install.Commit) {
+			return errors.New("flatpak installs require a full 64-character install.commit pin")
+		}
+		if install.Remote != "" && !flatpakNamePattern.MatchString(install.Remote) {
+			return errors.New("install.remote is invalid")
+		}
+		if source.Remote != "" && install.Remote == "" {
+			return errors.New("install.remote is required when source.remote is set")
+		}
+		if install.Branch != "" && !flatpakBranchPattern.MatchString(install.Branch) {
+			return errors.New("install.branch is invalid")
 		}
 	default:
 		return fmt.Errorf("unsupported install.method %q", install.Method)

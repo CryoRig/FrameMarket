@@ -38,7 +38,7 @@ func TestParseOfferFixture(t *testing.T) {
 }
 
 func TestParseOfferRejectsInvalidPinsAndVariables(t *testing.T) {
-	base := string(fixture(t, "offer.yaml"))
+	base := strings.ReplaceAll(string(fixture(t, "offer.yaml")), "\r\n", "\n")
 	cases := []struct {
 		name string
 		yaml string
@@ -66,6 +66,88 @@ func TestParseOfferRejectsInvalidPinsAndVariables(t *testing.T) {
 				t.Fatal("ParseOffer() accepted invalid offer")
 			}
 		})
+	}
+}
+
+func TestParseOfferValidatesAppImageTargetAndScriptSteps(t *testing.T) {
+	base := strings.ReplaceAll(string(fixture(t, "offer.yaml")), "\r\n", "\n")
+	appImage := strings.Replace(base, "method: archive", "method: appimage", 1)
+	if _, err := ParseOffer([]byte(appImage)); err == nil || !strings.Contains(err.Error(), "install.target") {
+		t.Fatalf("AppImage without target accepted: %v", err)
+	}
+	appImage = strings.Replace(appImage, "  file: framekeyboard-0.20.0-aarch64.tar.gz\n", "  file: framekeyboard-0.20.0-aarch64.tar.gz\n  target: ${HOME}/Applications/FrameKeyboard.AppImage\n", 1)
+	if _, err := ParseOffer([]byte(appImage)); err != nil {
+		t.Fatalf("valid AppImage offer rejected: %v", err)
+	}
+	escapedTarget := strings.Replace(appImage, "${HOME}/Applications/FrameKeyboard.AppImage", "${HOME}/../outside.AppImage", 1)
+	if _, err := ParseOffer([]byte(escapedTarget)); err == nil {
+		t.Fatal("AppImage target outside HOME accepted")
+	}
+
+	script := strings.Replace(base, "method: archive", "method: script", 1)
+	if _, err := ParseOffer([]byte(script)); err != nil {
+		t.Fatalf("script offer with install steps rejected: %v", err)
+	}
+	scriptWithoutSteps := strings.Replace(script, `  steps:
+    - explain: Installs for your user, adds a desktop launcher, and does not enable autostart or modify Steam files.
+      run: [/usr/bin/bash, install.sh]
+      cwd: "${WORKDIR}/framekeyboard-0.20.0-aarch64"
+`, "", 1)
+	if _, err := ParseOffer([]byte(scriptWithoutSteps)); err == nil {
+		t.Fatal("script offer without install steps accepted")
+	}
+}
+
+func TestValidateFlatpakOfferRequiresMatchingPinnedApp(t *testing.T) {
+	offer, err := ParseOffer(fixture(t, "offer.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer.Source = Source{Type: "flatpak", App: "org.example.Tool"}
+	offer.Install = Install{
+		Method: "flatpak", App: "org.example.Tool", Commit: strings.Repeat("a", 64),
+	}
+	offer.Detect = Detect{Type: "flatpak", App: "org.example.Tool"}
+	if err := ValidateOffer(offer); err != nil {
+		t.Fatalf("valid pinned Flatpak offer rejected: %v", err)
+	}
+	offer.Source.Remote = "https://example.com/repo.flatpakrepo"
+	if err := ValidateOffer(offer); err == nil || !strings.Contains(err.Error(), "install.remote") {
+		t.Fatalf("Flatpak repository URL without a configured remote name accepted: %v", err)
+	}
+	offer.Install.Remote = "community"
+	if err := ValidateOffer(offer); err != nil {
+		t.Fatalf("Flatpak offer with an explicit remote name rejected: %v", err)
+	}
+	offer.Source.Remote = ""
+	offer.Install.Remote = ""
+	offer.Install.Commit = "moving"
+	if err := ValidateOffer(offer); err == nil || !strings.Contains(err.Error(), "install.commit") {
+		t.Fatalf("Flatpak offer without full commit pin accepted: %v", err)
+	}
+	offer.Install.Commit = strings.Repeat("a", 64)
+	offer.Detect.App = "org.example.Other"
+	if err := ValidateOffer(offer); err == nil || !strings.Contains(err.Error(), "app ids must match") {
+		t.Fatalf("Flatpak app mismatch accepted: %v", err)
+	}
+}
+
+func TestValidateWizardOfferRequiresPreparedInputAndRunCommand(t *testing.T) {
+	offer, err := ParseOffer(fixture(t, "offer.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer.Install = Install{Method: "wizard", Run: []string{"wizard"}}
+	if err := ValidateOffer(offer); err == nil || !strings.Contains(err.Error(), "pinned file or preparation steps") {
+		t.Fatalf("wizard without prepared input accepted: %v", err)
+	}
+	offer.Install.Steps = []Step{{Run: []string{"prepare"}}}
+	if err := ValidateOffer(offer); err != nil {
+		t.Fatalf("wizard with preparation step rejected: %v", err)
+	}
+	offer.Install.Run = nil
+	if err := ValidateOffer(offer); err == nil || !strings.Contains(err.Error(), "install.run") {
+		t.Fatalf("wizard without run command accepted: %v", err)
 	}
 }
 

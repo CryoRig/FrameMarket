@@ -101,12 +101,22 @@ func TestOfferClickFeedbackWithoutServicePolling(t *testing.T) {
 			const conflicting = makeOffer('io.github.example.conflict', {
 				conflicts: [{ id: offer.id, reason: 'same hotkey' }],
 			});
-			state.catalog = { status: 'Catalog 7', sequence: 7, offers: [offer, blocked, conflicting] };
+			const scriptOffer = makeOffer('io.github.example.script', {
+				install: { method: 'script', steps: [{ explain: 'Run reviewed install steps.' }] },
+			});
+			const flatpakOffer = makeOffer('io.github.example.flatpak', {
+				install: { method: 'flatpak', app: 'org.example.Tool', commit: 'a'.repeat(64) },
+			});
+			const wizardOffer = makeOffer('io.github.example.wizard', {
+				install: { method: 'wizard', file: 'setup.AppImage', run: ['${WORKDIR}/setup.AppImage'] },
+			});
+			state.catalog = { status: 'Catalog 7', sequence: 7, offers: [offer, blocked, conflicting, scriptOffer, flatpakOffer, wizardOffer] };
 			state.offers[offer.id] = { installed, status: installed ? 'Installed 0.20.0' : 'Not installed' };
+			state.offers[flatpakOffer.id] = { installed: true, version: 'b'.repeat(64), status: 'Installed Flatpak commit bbbbbbbbbbbb' };
 			state.refresh();
 			const cards = () => view.props.children.filter(child => child && child.key);
 			const buttonsOf = card => findAll(card, node => node.type === 'button');
-			assert.equal(cards().length, 3);
+			assert.equal(cards().length, 6);
 			assert.equal(view.$$typeof, tag);
 
 			// Known-broken offers and conflicts with an installed offer cannot be installed.
@@ -128,6 +138,25 @@ func TestOfferClickFeedbackWithoutServicePolling(t *testing.T) {
 			state.offers[offer.id] = { busy: false, installed: !installed, status: 'Completed' };
 			state.refresh();
 			assert.equal(buttonsOf(cards()[0])[0].props.children, installed ? 'Install' : 'Installed');
+
+			const scriptPreviewButton = buttonsOf(cards()[3]).find(button => button.props.children === 'Show install script');
+			assert.ok(scriptPreviewButton);
+			scriptPreviewButton.props.onClick();
+			assert.equal(state.action, 'show-script:' + scriptOffer.id);
+			assert.equal(state.offers[scriptOffer.id].busy, true);
+			state.action = '';
+			state.offers[scriptOffer.id] = { busy: false, script: 'echo reviewed\\n' };
+			state.refresh();
+			assert.equal(findAll(cards()[3], node => node.type === 'pre').length, 1);
+			assert.match(textOf(findAll(cards()[3], node => node.type === 'pre')[0]), /echo reviewed/);
+			const flatpakButtons = buttonsOf(cards()[4]);
+			assert.deepEqual(flatpakButtons.map(button => button.props.children), ['Installed', 'Uninstall', 'Update']);
+			flatpakButtons[2].props.onClick();
+			assert.equal(state.action, 'update:' + flatpakOffer.id);
+			state.action = '';
+			state.offers[flatpakOffer.id].busy = false;
+			state.refresh();
+			assert.equal(buttonsOf(cards()[5])[0].props.children, 'Start setup');
 			cleanup();
 		}
 	});

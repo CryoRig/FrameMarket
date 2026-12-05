@@ -48,9 +48,9 @@
           "type": "array",
           "items": { "$ref": "#/$defs/file" }
         },
-        "remote": { "type": "string" },
-        "app": { "type": "string" },
-        "branch": { "type": "string" },
+        "remote": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "app": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]+$" },
+        "branch": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
         "scope": { "enum": ["user"] }
       },
       "allOf": [
@@ -84,10 +84,10 @@
         "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
         "run": { "type": "array", "items": { "type": "string" },
           "minItems": 1 },
-        "remote": { "type": "string" },
-        "app": { "type": "string" },
-        "branch": { "type": "string" },
-        "commit": { "type": "string" },
+        "remote": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+        "app": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]+$" },
+        "branch": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+        "commit": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "scope": { "enum": ["user"] }
       },
       "allOf": [
@@ -96,12 +96,39 @@
           "then": { "required": ["file"] }
         },
         {
+          "if": { "properties": { "method": { "const": "appimage" } }, "required": ["method"] },
+          "then": { "required": ["target"] }
+        },
+        {
           "if": { "properties": { "method": { "const": "archive" } }, "required": ["method"] },
           "then": { "properties": { "steps": { "minItems": 1 } }, "required": ["steps"] }
         },
         {
+          "if": { "properties": { "method": { "const": "script" } }, "required": ["method"] },
+          "then": { "properties": { "steps": { "minItems": 1 } }, "required": ["steps"] }
+        },
+        {
+          "if": { "properties": { "method": { "const": "wizard" } }, "required": ["method"] },
+          "then": {
+            "required": ["run"],
+            "anyOf": [
+              { "required": ["file"] },
+              { "properties": { "steps": { "minItems": 1 } }, "required": ["steps"] }
+            ]
+          }
+        },
+        {
           "if": { "properties": { "method": { "const": "flatpak" } }, "required": ["method"] },
-          "then": { "required": ["app"] }
+          "then": { "required": ["app", "commit"] }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": { "enum": ["appimage", "flatpak", "archive", "script"] }
+            },
+            "required": ["method"]
+          },
+          "then": { "not": { "required": ["run"] } }
         }
       ]
     },
@@ -163,6 +190,21 @@
     "replaced_by": { "$ref": "#/$defs/replacement" },
     "replaces": { "type": "array", "items": { "$ref": "#/$defs/replacement" } }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source": { "required": ["remote"] }
+        },
+        "required": ["source"]
+      },
+      "then": {
+        "properties": {
+          "install": { "required": ["remote"] }
+        }
+      }
+    }
+  ],
   "$defs": {
     "file": {
       "type": "object",

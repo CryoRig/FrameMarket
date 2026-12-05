@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/CryoRig/FrameMarket/internal/catalog"
 )
@@ -75,6 +76,37 @@ func (c *cdpConn) setOfferState(ctx context.Context, offerID, status string, bus
 	return nil
 }
 
+func (c *cdpConn) setOfferScript(ctx context.Context, offerID, script string) error {
+	state, err := json.Marshal(script)
+	if err != nil {
+		return err
+	}
+	id, err := json.Marshal(offerID)
+	if err != nil {
+		return err
+	}
+	value, err := c.evaluate(ctx, `(() => {
+		const state = window.__FrameMarketPrototype;
+		if (!state) return false;
+		const previous = state.offers[`+string(id)+`] || {};
+		state.offers[`+string(id)+`] = { ...previous, script: `+string(state)+`,
+			busy: false, status: 'Pinned install script verified' };
+		if (typeof state.refresh === 'function') state.refresh();
+		return true;
+	})()`, true)
+	if err != nil {
+		return err
+	}
+	var updated bool
+	if err := json.Unmarshal(value.Value, &updated); err != nil {
+		return err
+	}
+	if !updated {
+		return errors.New("FrameMarket offer state is no longer available")
+	}
+	return nil
+}
+
 // pushCatalog sends the current catalog to the page and refreshes install detection
 // for every offer that is not in the middle of an action.
 func (c *cdpConn) pushCatalog(ctx context.Context, application *app) error {
@@ -113,7 +145,7 @@ func (c *cdpConn) pushCatalog(ctx context.Context, application *app) error {
 			status = "Install detection failed: " + detectErr.Error()
 			log.Printf("detect %s: %v", offer.ID, detectErr)
 		} else if installed {
-			status = "Installed " + version
+			status = offerInstalledStatus(offer, version)
 		}
 		if c.isRunning(offer.ID) {
 			continue
@@ -139,7 +171,8 @@ func (c *cdpConn) setRunning(offerID string) {
 
 func parseOfferAction(action string) (kind, offerID string, ok bool) {
 	kind, offerID, ok = strings.Cut(action, ":")
-	if !ok || offerID == "" || (kind != "install" && kind != "uninstall") {
+	if !ok || offerID == "" ||
+		(kind != "install" && kind != "update" && kind != "uninstall" && kind != "show-script") {
 		return "", "", false
 	}
 	return kind, offerID, true
@@ -165,8 +198,62 @@ func (c *cdpConn) startOfferAction(ctx context.Context, action string, applicati
 	go func() {
 		defer c.actionMu.Unlock()
 		defer c.setRunning("")
-		c.runOfferAction(ctx, kind == "install", offer, application)
+		switch kind {
+		case "show-script":
+			c.showOfferScript(ctx, offer)
+		case "install", "update", "uninstall":
+			c.runOfferAction(ctx, kind, offer, application)
+		}
 	}()
+}
+
+func (c *cdpConn) showOfferScript(ctx context.Context, offer catalog.Offer) {
+	fail := func(status string) {
+		installed, version, err := detectOffer(ctx, offer)
+		if err != nil {
+			status += "; detection failed: " + err.Error()
+		}
+		_ = c.setOfferState(ctx, offer.ID, status, false, installed, version)
+	}
+	if offer.Install.Method != "script" {
+		log.Printf("offer %s has no install script to show", offer.ID)
+		return
+	}
+	asset, ok := findOfferFile(offer.Source.Files, offer.Install.File)
+	if !ok {
+		fail("Pinned install script is missing from offer source")
+		return
+	}
+	if asset.Size > maxScriptPreviewSize {
+		fail("Install script is too large to preview safely")
+		return
+	}
+	tempDir, err := os.MkdirTemp("", "framemarket-script-")
+	if err != nil {
+		log.Printf("create script preview directory: %v", err)
+		fail("Could not load install script: " + err.Error())
+		return
+	}
+	defer os.RemoveAll(tempDir)
+	scriptPath := filepath.Join(tempDir, asset.Name)
+	if err := downloadPinnedFile(ctx, asset, scriptPath); err != nil {
+		log.Printf("verify script preview for %s: %v", offer.ID, err)
+		fail("Could not verify install script: " + err.Error())
+		return
+	}
+	script, err := os.ReadFile(scriptPath)
+	if err != nil {
+		log.Printf("read script preview for %s: %v", offer.ID, err)
+		fail("Could not read install script: " + err.Error())
+		return
+	}
+	if !utf8.Valid(script) {
+		fail("Install script is not valid UTF-8 text")
+		return
+	}
+	if err := c.setOfferScript(ctx, offer.ID, string(script)); err != nil {
+		log.Printf("show script preview for %s: %v", offer.ID, err)
+	}
 }
 
 // installBlocked repeats the UI's checks so a stale page cannot bypass them.
@@ -191,7 +278,9 @@ func installBlocked(ctx context.Context, offer catalog.Offer, application *app) 
 	return ""
 }
 
-func (c *cdpConn) runOfferAction(ctx context.Context, installing bool, offer catalog.Offer, application *app) {
+func (c *cdpConn) runOfferAction(ctx context.Context, kind string, offer catalog.Offer, application *app) {
+	installing := kind == "install"
+	uninstalling := kind == "uninstall"
 	installed, version, err := detectOffer(ctx, offer)
 	if err != nil {
 		log.Printf("detect %s before action: %v", offer.ID, err)
@@ -199,12 +288,28 @@ func (c *cdpConn) runOfferAction(ctx context.Context, installing bool, offer cat
 		return
 	}
 	if installing && installed {
-		_ = c.setOfferState(ctx, offer.ID, "Already installed "+version, false, true, version)
+		_ = c.setOfferState(ctx, offer.ID, offerInstalledStatus(offer, version), false, true, version)
 		return
 	}
 	if !installing && !installed {
 		_ = c.setOfferState(ctx, offer.ID, "Not installed", false, false, "")
 		return
+	}
+	if kind == "update" && offer.Install.Method == "flatpak" && version == offer.Install.Commit {
+		_ = c.setOfferState(ctx, offer.ID, "Already at the pinned Flatpak commit", false, true, version)
+		return
+	}
+	if kind == "update" && offer.Install.Method == "flatpak" {
+		current, _, _ := application.store.Snapshot()
+		if current == nil {
+			_ = c.setOfferState(ctx, offer.ID, "Update unavailable: catalog is not loaded", false, true, version)
+			return
+		}
+		badge := catalog.CompatibilityBadge(offer, current.Compatibility[offer.ID], application.steamOS)
+		if badge.Blocked {
+			_ = c.setOfferState(ctx, offer.ID, "Update unavailable: "+badge.Label, false, true, version)
+			return
+		}
 	}
 	if installing {
 		if reason := installBlocked(ctx, offer, application); reason != "" {
@@ -220,8 +325,10 @@ func (c *cdpConn) runOfferAction(ctx context.Context, installing bool, offer cat
 	}
 	if installing {
 		err = installOffer(ctx, offer, report)
-	} else {
+	} else if uninstalling {
 		err = uninstallOffer(ctx, offer, report)
+	} else {
+		err = updateOffer(ctx, offer, report)
 	}
 	if err != nil {
 		log.Printf("FrameMarket %s failed: %v", offer.ID, err)
@@ -246,9 +353,14 @@ func (c *cdpConn) runOfferAction(ctx context.Context, installing bool, offer cat
 	}
 	status := "Not installed"
 	if installed {
-		status = "Installed " + version
+		status = offerInstalledStatus(offer, version)
+	} else if installing {
+		status = "Install completed, but this offer is not detected"
+		if offer.Install.Method == "wizard" {
+			status = "Setup completed, but this offer is not detected"
+		}
 	}
-	if !installing && installed {
+	if uninstalling && installed {
 		status = "Uninstall finished, but the app is still detected"
 	}
 	if setErr := c.setOfferState(ctx, offer.ID, status, false, installed, version); setErr != nil {
@@ -257,7 +369,43 @@ func (c *cdpConn) runOfferAction(ctx context.Context, installing bool, offer cat
 	log.Printf("FrameMarket %s completed: %s", offer.ID, status)
 }
 
+func offerInstalledStatus(offer catalog.Offer, version string) string {
+	if offer.Install.Method == "flatpak" && len(version) >= 12 {
+		return "Installed Flatpak commit " + version[:12]
+	}
+	if version == "" {
+		return "Installed"
+	}
+	return "Installed " + version
+}
+
 func detectOffer(ctx context.Context, offer catalog.Offer) (bool, string, error) {
+	if offer.Detect.Type == "flatpak" {
+		list, err := runFlatpakCommand(ctx, "list", "--user", "--app", "--columns=application,branch")
+		if err != nil {
+			return false, "", fmt.Errorf("list user Flatpaks: %w: %s", err, strings.TrimSpace(string(list)))
+		}
+		branch, found, err := findFlatpakBranch(string(list), offer.Install.App, flatpakBranch(offer))
+		if err != nil {
+			return false, "", err
+		}
+		if !found {
+			return false, "", nil
+		}
+		ref := offer.Install.App
+		if branch != "" {
+			ref += "//" + branch
+		}
+		output, err := runFlatpakCommand(ctx, "info", "--user", "--show-commit", ref)
+		if err != nil {
+			return false, "", fmt.Errorf("query Flatpak installation: %w: %s", err, strings.TrimSpace(string(output)))
+		}
+		commit := strings.TrimSpace(string(output))
+		if commit == "" {
+			return false, "", errors.New("Flatpak returned an empty installed commit")
+		}
+		return true, commit, nil
+	}
 	if offer.Detect.Type != "file" && offer.Detect.Type != "command" {
 		return false, "", fmt.Errorf("detection type %q is not implemented", offer.Detect.Type)
 	}
@@ -307,12 +455,15 @@ func detectOffer(ctx context.Context, offer catalog.Offer) (bool, string, error)
 }
 
 func installOffer(ctx context.Context, offer catalog.Offer, report func(string)) error {
-	if offer.Install.Method != "archive" {
-		return fmt.Errorf("install method %q is not implemented", offer.Install.Method)
+	if offer.Install.Method == "flatpak" {
+		return installFlatpak(ctx, offer, report)
 	}
 	asset, ok := findOfferFile(offer.Source.Files, offer.Install.File)
-	if !ok {
+	if offer.Install.Method != "wizard" && !ok {
 		return fmt.Errorf("pinned asset %q is missing from offer source", offer.Install.File)
+	}
+	if offer.Install.Method == "wizard" && offer.Install.File != "" && !ok {
+		return fmt.Errorf("pinned wizard asset %q is missing from offer source", offer.Install.File)
 	}
 	tempDir, err := os.MkdirTemp("", "framemarket-offer-")
 	if err != nil {
@@ -320,32 +471,211 @@ func installOffer(ctx context.Context, offer catalog.Offer, report func(string))
 	}
 	defer os.RemoveAll(tempDir)
 
-	archivePath := filepath.Join(tempDir, filepath.Base(asset.Name))
-	report("Downloading pinned release " + offer.Version + "…")
-	if err := downloadPinnedFile(ctx, asset, archivePath); err != nil {
-		return err
-	}
-	if !strings.HasSuffix(strings.ToLower(asset.Name), ".tar.gz") &&
-		!strings.HasSuffix(strings.ToLower(asset.Name), ".tgz") {
-		return fmt.Errorf("archive format for %q is not supported", asset.Name)
-	}
-
-	report("Verifying checksum and extracting release…")
-	workDir := filepath.Join(tempDir, "work")
-	if err := os.Mkdir(workDir, 0o700); err != nil {
-		return err
-	}
-	if err := extractPinnedArchive(archivePath, workDir, offer.Install.StripComponents); err != nil {
-		return err
-	}
-	if len(offer.Install.Steps) == 0 {
-		return errors.New("archive offer has no install steps")
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	return runOfferSteps(ctx, offer.Install.Steps, workDir, home, offer, report)
+	switch offer.Install.Method {
+	case "appimage":
+		report("Downloading pinned AppImage " + offer.Version + "…")
+		downloadPath := filepath.Join(tempDir, filepath.Base(asset.Name))
+		if err := downloadPinnedFile(ctx, asset, downloadPath); err != nil {
+			return err
+		}
+		report("Verifying and placing AppImage…")
+		if err := placeAppImage(downloadPath, offer.Install.Target, home, offer); err != nil {
+			return err
+		}
+		return runOfferSteps(ctx, offer.Install.Steps, "", home, offer, report)
+	case "archive":
+		archivePath := filepath.Join(tempDir, filepath.Base(asset.Name))
+		report("Downloading pinned release " + offer.Version + "…")
+		if err := downloadPinnedFile(ctx, asset, archivePath); err != nil {
+			return err
+		}
+		if !strings.HasSuffix(strings.ToLower(asset.Name), ".tar.gz") &&
+			!strings.HasSuffix(strings.ToLower(asset.Name), ".tgz") {
+			return fmt.Errorf("archive format for %q is not supported", asset.Name)
+		}
+		report("Verifying checksum and extracting release…")
+		workDir := filepath.Join(tempDir, "work")
+		if err := os.Mkdir(workDir, 0o700); err != nil {
+			return err
+		}
+		if err := extractPinnedArchive(archivePath, workDir, offer.Install.StripComponents); err != nil {
+			return err
+		}
+		if len(offer.Install.Steps) == 0 {
+			return errors.New("archive offer has no install steps")
+		}
+		return runOfferSteps(ctx, offer.Install.Steps, workDir, home, offer, report)
+	case "script":
+		report("Downloading pinned install script " + offer.Version + "…")
+		workDir := filepath.Join(tempDir, "work")
+		if err := os.Mkdir(workDir, 0o700); err != nil {
+			return err
+		}
+		scriptPath := filepath.Join(workDir, filepath.Base(asset.Name))
+		if err := downloadPinnedFile(ctx, asset, scriptPath); err != nil {
+			return err
+		}
+		if err := os.Chmod(scriptPath, 0o700); err != nil {
+			return err
+		}
+		report("Running reviewed install steps…")
+		return runOfferSteps(ctx, offer.Install.Steps, workDir, home, offer, report)
+	case "wizard":
+		workDir := filepath.Join(tempDir, "work")
+		if err := os.Mkdir(workDir, 0o700); err != nil {
+			return err
+		}
+		if offer.Install.File != "" {
+			report("Downloading pinned setup wizard " + offer.Version + "…")
+			wizardPath := filepath.Join(workDir, filepath.Base(asset.Name))
+			if err := downloadPinnedFile(ctx, asset, wizardPath); err != nil {
+				return err
+			}
+			if err := os.Chmod(wizardPath, 0o700); err != nil {
+				return err
+			}
+		}
+		if len(offer.Install.Steps) > 0 {
+			report("Preparing setup wizard…")
+			if err := runOfferSteps(ctx, offer.Install.Steps, workDir, home, offer, report); err != nil {
+				return err
+			}
+		}
+		report("Starting the setup wizard…")
+		output, err := runOfferCommand(ctx, offer.Install.Run, "", home, workDir, offer)
+		if err != nil {
+			return fmt.Errorf("setup wizard failed: %w: %s", err, strings.TrimSpace(string(output)))
+		}
+		return nil
+	default:
+		return fmt.Errorf("install method %q is not implemented", offer.Install.Method)
+	}
+}
+
+const maxScriptPreviewSize = int64(1 << 20)
+
+func placeAppImage(source, target, home string, offer catalog.Offer) error {
+	expandedTarget, err := expandOfferValue(target, home, "", offer)
+	if err != nil {
+		return err
+	}
+	homeAbs, err := filepath.Abs(home)
+	if err != nil {
+		return err
+	}
+	targetAbs, err := filepath.Abs(expandedTarget)
+	if err != nil {
+		return err
+	}
+	relative, err := filepath.Rel(homeAbs, targetAbs)
+	if err != nil || relative == "." || relative == ".." ||
+		strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return errors.New("AppImage target must be inside the user's home directory")
+	}
+	if !filepath.IsLocal(relative) {
+		return errors.New("AppImage target must be a local path")
+	}
+	homeReal, err := filepath.EvalSymlinks(homeAbs)
+	if err != nil {
+		return err
+	}
+	parentRelative, err := filepath.Rel(homeAbs, filepath.Dir(targetAbs))
+	if err != nil {
+		return err
+	}
+	parentReal, err := ensureAppImageParent(homeReal, parentRelative)
+	if err != nil {
+		return err
+	}
+	targetPath := filepath.Join(parentReal, filepath.Base(targetAbs))
+	if info, err := os.Lstat(targetPath); err == nil && info.IsDir() {
+		return errors.New("AppImage target is a directory")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	temporary, err := os.CreateTemp(parentReal, ".framemarket-appimage-*")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	input, err := os.Open(source)
+	if err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	_, copyErr := io.Copy(temporary, input)
+	inputErr := input.Close()
+	if copyErr != nil {
+		_ = temporary.Close()
+		return copyErr
+	}
+	if inputErr != nil {
+		_ = temporary.Close()
+		return inputErr
+	}
+	if err := temporary.Chmod(0o755); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporaryPath, targetPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ensureAppImageParent(home, relative string) (string, error) {
+	current := home
+	if relative == "." {
+		return current, nil
+	}
+	for _, component := range strings.Split(relative, string(filepath.Separator)) {
+		if component == "" || component == "." || component == ".." {
+			return "", errors.New("AppImage parent path is not inside the user's home directory")
+		}
+		next := filepath.Join(current, component)
+		info, err := os.Lstat(next)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := os.Mkdir(next, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+				return "", err
+			}
+			info, err = os.Lstat(next)
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			next, err = filepath.EvalSymlinks(next)
+			if err != nil {
+				return "", err
+			}
+			resolvedRelative, err := filepath.Rel(home, next)
+			if err != nil || resolvedRelative == ".." ||
+				strings.HasPrefix(resolvedRelative, ".."+string(filepath.Separator)) {
+				return "", errors.New("AppImage target resolves outside the user's home directory")
+			}
+			info, err = os.Stat(next)
+			if err != nil {
+				return "", err
+			}
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("AppImage parent %s is not a directory", next)
+		}
+		current = next
+	}
+	return current, nil
 }
 
 func downloadPinnedFile(ctx context.Context, asset catalog.SourceFile, destination string) error {
@@ -492,6 +822,14 @@ func extractPinnedArchive(archivePath, destination string, stripComponents int) 
 }
 
 func uninstallOffer(ctx context.Context, offer catalog.Offer, report func(string)) error {
+	if offer.Install.Method == "flatpak" {
+		report("Removing user Flatpak…")
+		output, err := runFlatpakCommand(ctx, flatpakUninstallArgs(offer)...)
+		if err != nil {
+			return fmt.Errorf("uninstall Flatpak: %w: %s", err, strings.TrimSpace(string(output)))
+		}
+		return nil
+	}
 	action := offer.Actions.Uninstall
 	if action == nil {
 		return errors.New("offer does not define an uninstall action")
@@ -507,6 +845,141 @@ func uninstallOffer(ctx context.Context, offer catalog.Offer, report func(string
 		return err
 	}
 	return runOfferSteps(ctx, action.Steps, "", home, offer, report)
+}
+
+func updateOffer(ctx context.Context, offer catalog.Offer, report func(string)) error {
+	if offer.Install.Method == "flatpak" {
+		return updateFlatpak(ctx, offer, report)
+	}
+	if offer.Actions.Update == nil {
+		return installOffer(ctx, offer, report)
+	}
+	action := offer.Actions.Update
+	if action.Manual != "" || action.Unsupported {
+		return errors.New("offer does not provide an automated update action")
+	}
+	if len(action.Steps) == 0 {
+		return errors.New("offer update action has no steps")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	return runOfferSteps(ctx, action.Steps, "", home, offer, report)
+}
+
+func flatpakRemote(offer catalog.Offer) string {
+	if offer.Install.Remote != "" {
+		return offer.Install.Remote
+	}
+	return "flathub"
+}
+
+func flatpakRef(offer catalog.Offer) string {
+	branch := flatpakBranch(offer)
+	if branch != "" {
+		return offer.Install.App + "//" + branch
+	}
+	return offer.Install.App
+}
+
+func flatpakBranch(offer catalog.Offer) string {
+	if offer.Install.Branch != "" {
+		return offer.Install.Branch
+	}
+	return offer.Source.Branch
+}
+
+func findFlatpakBranch(list, appID, requestedBranch string) (string, bool, error) {
+	var found string
+	for _, line := range strings.Split(list, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != appID {
+			continue
+		}
+		branch := ""
+		if len(fields) > 1 {
+			branch = fields[1]
+		}
+		if requestedBranch != "" && branch != requestedBranch {
+			continue
+		}
+		if found != "" && found != branch {
+			return "", false, fmt.Errorf("multiple installed branches for Flatpak %s; set install.branch", appID)
+		}
+		found = branch
+	}
+	return found, found != "", nil
+}
+
+func runFlatpakCommand(ctx context.Context, args ...string) ([]byte, error) {
+	command := exec.CommandContext(ctx, "flatpak", args...)
+	return command.CombinedOutput()
+}
+
+func flatpakInstallArgs(offer catalog.Offer) []string {
+	return []string{"install", "--user", "--assumeyes", "--noninteractive",
+		"--app", flatpakRemote(offer), flatpakRef(offer)}
+}
+
+func flatpakUpdateArgs(offer catalog.Offer) []string {
+	return []string{"update", "--user", "--assumeyes", "--noninteractive",
+		"--app", "--commit=" + offer.Install.Commit, flatpakRef(offer)}
+}
+
+func flatpakUninstallArgs(offer catalog.Offer) []string {
+	return []string{"uninstall", "--user", "--assumeyes", "--noninteractive", "--app", flatpakRef(offer)}
+}
+
+func ensureFlatpakRemote(ctx context.Context, offer catalog.Offer) error {
+	if offer.Source.Remote == "" {
+		return nil
+	}
+	output, err := runFlatpakCommand(ctx, "remote-add", "--user", "--if-not-exists",
+		flatpakRemote(offer), offer.Source.Remote)
+	if err != nil {
+		return fmt.Errorf("configure Flatpak remote: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func installFlatpak(ctx context.Context, offer catalog.Offer, report func(string)) error {
+	installed, _, err := detectOffer(ctx, offer)
+	if err != nil {
+		return fmt.Errorf("check Flatpak before install: %w", err)
+	}
+	if installed {
+		return errors.New("Flatpak became installed before install started; refresh and use Update")
+	}
+	if err := ensureFlatpakRemote(ctx, offer); err != nil {
+		return err
+	}
+	report("Installing user Flatpak from " + flatpakRemote(offer) + "…")
+	output, err := runFlatpakCommand(ctx, flatpakInstallArgs(offer)...)
+	if err != nil {
+		return fmt.Errorf("install Flatpak: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if err := updateFlatpak(ctx, offer, report); err != nil {
+		cleanupOutput, cleanupErr := runFlatpakCommand(ctx, flatpakUninstallArgs(offer)...)
+		if cleanupErr != nil {
+			return errors.Join(err, fmt.Errorf("remove unpinned Flatpak after failure: %w: %s",
+				cleanupErr, strings.TrimSpace(string(cleanupOutput))))
+		}
+		return err
+	}
+	return nil
+}
+
+func updateFlatpak(ctx context.Context, offer catalog.Offer, report func(string)) error {
+	if err := ensureFlatpakRemote(ctx, offer); err != nil {
+		return err
+	}
+	report("Applying pinned Flatpak commit…")
+	output, err := runFlatpakCommand(ctx, flatpakUpdateArgs(offer)...)
+	if err != nil {
+		return fmt.Errorf("update Flatpak to pinned commit: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 func runOfferSteps(ctx context.Context, steps []catalog.Step, workDir, home string, offer catalog.Offer, report func(string)) error {

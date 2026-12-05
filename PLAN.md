@@ -240,7 +240,11 @@ On the device, the service:
 - renders every offer with a compatibility badge for the device's SteamOS `VERSION_ID` and blocks install only for a known `broken` report or an installed conflicting offer;
 - replaces an outdated injected tab script after a service update.
 
-Only the `archive` install method is implemented so far.
+The client supports archive installs, AppImage placement under the user's home
+directory, pinned script assets with an in-tab preview, and user-scoped Flatpak
+install/update/detect/uninstall at a pinned commit. Wizard offers can stage a
+pinned asset, run preparation steps and launch the offer's setup command; a
+visible wizard test inside the headset remains outstanding.
 
 ### Catalog repository layout
 
@@ -358,16 +362,16 @@ replaces:
 
 | Method | Fields |
 |---|---|
-| appimage | `file`, `target` (where the offer wants it, for example `~/Applications/Tool.AppImage`), optional `steps` after placing it. If the AppImage cannot mount (no `libfuse2`), FrameMarket runs it with `--appimage-extract-and-run`. |
-| flatpak | `remote` (name and URL, default Flathub), `app` (for example `org.example.App`), `branch`, `commit` (pinned Flatpak commit), `scope: user`. Install, update, detect and uninstall are handled by FrameMarket through `flatpak`. |
+| appimage | `file`, `target` under `${HOME}` (for example `${HOME}/Applications/Tool.AppImage`), optional `steps` after placing it. Launch integration remains offer-defined. |
+| flatpak | `source.remote` (optional HTTPS repository URL), `install.remote` (configured remote name; defaults to Flathub unless a URL is supplied), `app` (for example `org.example.App`), optional `branch`, `commit` (required pinned Flatpak commit), `scope: user`. Install, update, detect and uninstall are handled by FrameMarket through `flatpak`. |
 | archive | `file`, optional `strip_components`, `steps` run inside `${WORKDIR}`. |
-| script | `file` (downloaded asset or repository path at the pinned commit), `steps`. The detail page offers "show script" before installing. |
-| wizard | `file` or `steps` to prepare, `run` for the offer's own setup wizard, then `detect` decides success. Open: wizards are desktop windows and must be shown inside the headset; needs a device test. |
+| script | `file` (downloaded asset whose size and checksum are verified), `steps`. The offer card can show the pinned script before installing. |
+| wizard | optional pinned `file` and/or preparation `steps`, plus a `run` command for the offer's setup wizard; `detect` decides whether setup succeeded. The command runs as the service user and inherits its desktop-session environment. Visible GUI behavior still needs a device test. |
 
 ### Detection
 
 - `file`: a path exists, optionally with a version command.
-- `flatpak`: the app is installed, version and commit come from `flatpak info`.
+- `flatpak`: the requested app branch is detected with `flatpak list`; the installed commit comes from `flatpak info`.
 - `command`: a command exits successfully, optionally with a version pattern.
 - FrameMarket also keeps its own install record (offer, version, pin, date, result). Detection wins if they disagree, for example when the user removed an app by hand.
 

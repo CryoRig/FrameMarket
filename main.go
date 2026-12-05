@@ -593,7 +593,10 @@ const patchLibraryMemo = `function (React, scriptVersion) {
 			if (anyBusy || state.action) return;
 			state.action = kind + ':' + offer.id;
 			state.offers[offer.id] = { ...offerState, busy: true,
-				status: kind === 'install' ? 'Starting the pinned ' + offer.version + ' installer...' : 'Starting uninstall...' };
+				status: kind === 'install' ? 'Starting the pinned ' + offer.version + ' installer...'
+					: kind === 'show-script' ? 'Loading and verifying the pinned install script...'
+					: kind === 'update' ? 'Applying the pinned update...'
+					: 'Starting uninstall...' };
 			if (typeof state.refresh === 'function') state.refresh();
 		};
 		const nameOf = id => (page.offers.find(item => item.id === id) || { name: id }).name;
@@ -603,11 +606,18 @@ const patchLibraryMemo = `function (React, scriptVersion) {
 			: '';
 		const installExplanation = offer.install.steps
 			&& offer.install.steps.map(step => step.explain).filter(Boolean).join(' ');
-		const canUninstall = offer.actions && offer.actions.uninstall
-			&& offer.actions.uninstall.steps && offer.actions.uninstall.steps.length;
-		const commit = offer.source.commit ? ' · commit ' + offer.source.commit.slice(0, 12) : '';
+		const canUninstall = (offer.actions && offer.actions.uninstall
+			&& offer.actions.uninstall.steps && offer.actions.uninstall.steps.length)
+			|| offer.install.method === 'flatpak';
+		const canUpdate = offer.install.method === 'flatpak' && offerState.installed
+			&& offer.install.commit && offerState.version !== offer.install.commit
+			&& !offer.badge.blocked;
+		const commit = offer.install.method === 'flatpak' && offer.install.commit
+			? ' · Flatpak commit ' + offer.install.commit.slice(0, 12)
+			: offer.source.commit ? ' · commit ' + offer.source.commit.slice(0, 12) : '';
 		const installLabel = offerState.busy && !offerState.installed ? 'Working…'
-			: offerState.installed ? 'Installed' : blockedReason ? 'Not available' : 'Install';
+			: offerState.installed ? 'Installed' : blockedReason ? 'Not available'
+			: offer.install.method === 'wizard' ? 'Start setup' : 'Install';
 		return makeElement('div', {
 			key: offer.id,
 			style: { padding: '20px 24px', marginBottom: '16px', borderRadius: '6px', background: 'rgba(255, 255, 255, 0.05)' },
@@ -622,6 +632,13 @@ const patchLibraryMemo = `function (React, scriptVersion) {
 			blockedReason ? text({ fontSize: '15px', color: '#e8b04b', marginBottom: '8px' }, blockedReason) : null,
 			text({ fontSize: '16px', marginBottom: '8px' }, offerState.status || 'Checking installation...'),
 			text({ fontSize: '14px', opacity: 0.75, marginBottom: '16px' }, installExplanation || offer.description),
+			offer.install.method === 'script' ? makeElement('button', {
+				style: buttonStyle, disabled: anyBusy,
+				onClick: () => request('show-script'),
+			}, 'Show install script') : null,
+			offerState.script ? makeElement('pre', {
+				style: { whiteSpace: 'pre-wrap', overflow: 'auto', maxHeight: '360px', padding: '12px', background: 'rgba(0, 0, 0, 0.35)', fontSize: '13px' },
+			}, offerState.script) : null,
 			makeElement('div', { style: { display: 'flex', alignItems: 'center' } },
 				makeElement('button', {
 					style: buttonStyle,
@@ -632,6 +649,10 @@ const patchLibraryMemo = `function (React, scriptVersion) {
 					style: buttonStyle, disabled: anyBusy,
 					onClick: () => request('uninstall'),
 				}, offerState.busy ? 'Working…' : 'Uninstall') : null,
+				canUpdate ? makeElement('button', {
+					style: buttonStyle, disabled: anyBusy,
+					onClick: () => request('update'),
+				}, offerState.busy ? 'Working…' : 'Update') : null,
 				makeElement('a', {
 					href: offer.homepage,
 					target: '_blank', rel: 'noopener noreferrer',

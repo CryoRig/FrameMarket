@@ -8,8 +8,11 @@ signed catalog published by
 on GitHub Pages. The service verifies it against the built-in Ed25519 public key
 in [catalog_client.go](catalog_client.go), rejects catalogs older than the last
 accepted one, and caches that one in `~/.local/state/framemarket/`. Downloads are
-SHA-256 verified before extraction, and each offer's own user-scoped install and
-uninstall steps are run. Only the `archive` install method is implemented so far.
+SHA-256 verified before use. The installer supports archives, user-scoped
+AppImages and pinned scripts; scripts can be previewed in the tab before install.
+It also installs, updates to pinned commits, detects and removes user-scoped
+Flatpaks, and can launch an offer-provided setup wizard. Each offer's own
+user-scoped install and uninstall steps are run.
 Action buttons immediately show a busy state and disable repeat clicks; the
 service picks up queued actions on its existing three-second polling cycle.
 

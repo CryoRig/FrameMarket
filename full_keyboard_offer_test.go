@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -110,6 +111,7 @@ func TestDownloadPinnedFileVerifiesSizeAndChecksum(t *testing.T) {
 		SHA256: hex.EncodeToString(sum[:]),
 		Size:   int64(len(payload)),
 	}
+
 	destination := filepath.Join(t.TempDir(), asset.Name)
 	if err := downloadPinnedFileWithClient(context.Background(), asset, destination, server.Client()); err != nil {
 		t.Fatal(err)
@@ -134,5 +136,131 @@ func TestDownloadPinnedFileVerifiesSizeAndChecksum(t *testing.T) {
 	asset.URL = "http://example.test/asset"
 	if err := downloadPinnedFileWithClient(context.Background(), asset, filepath.Join(t.TempDir(), asset.Name), server.Client()); err == nil || !strings.Contains(err.Error(), "non-HTTPS") {
 		t.Fatal("non-HTTPS asset URL was not rejected")
+	}
+}
+
+func TestPlaceAppImageIsExecutableAndStaysInsideHome(t *testing.T) {
+	home := t.TempDir()
+	source := filepath.Join(t.TempDir(), "tool.AppImage")
+	if err := os.WriteFile(source, []byte("AppImage payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	offer := catalog.Offer{ID: "io.github.example.tool", Version: "1.0.0"}
+	target := filepath.Join(home, "Applications", "Tool.AppImage")
+	targetValue := filepath.ToSlash(strings.Replace(target, home, "${HOME}", 1))
+	if err := placeAppImage(source, targetValue, home, offer); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(installed) != "AppImage payload" {
+		t.Fatalf("installed payload = %q", installed)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("AppImage is not executable: mode %v", info.Mode().Perm())
+	}
+
+	if err := placeAppImage(source, "${HOME}/../outside.AppImage", home, offer); err == nil ||
+		!strings.Contains(err.Error(), "inside") {
+		t.Fatalf("AppImage target outside HOME was accepted: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(home, "Applications")); err != nil {
+			t.Fatal(err)
+		}
+		if err := placeAppImage(source, "${HOME}/Applications/Tool.AppImage", home, offer); err == nil ||
+			!strings.Contains(err.Error(), "outside") {
+			t.Fatalf("AppImage target through an escaping symlink was accepted: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outside, "Tool.AppImage")); !os.IsNotExist(err) {
+			t.Fatalf("AppImage was written outside HOME: err=%v", err)
+		}
+	}
+}
+
+func TestFlatpakCommandsAreUserScopedAndPinned(t *testing.T) {
+	offer := catalog.Offer{
+		Install: catalog.Install{
+			Method: "flatpak", App: "org.example.Tool", Remote: "flathub",
+			Commit: strings.Repeat("a", 64),
+		},
+		Source: catalog.Source{Branch: "stable"},
+	}
+	if got := flatpakRef(offer); got != "org.example.Tool//stable" {
+		t.Fatalf("flatpakRef() = %q", got)
+	}
+	if got := flatpakRemote(offer); got != "flathub" {
+		t.Fatalf("flatpakRemote() = %q", got)
+	}
+	installArgs := strings.Join(flatpakInstallArgs(offer), " ")
+	for _, expected := range []string{"install", "--user", "--app", "flathub", "org.example.Tool//stable"} {
+		if !strings.Contains(installArgs, expected) {
+			t.Errorf("Flatpak install args %q missing %q", installArgs, expected)
+		}
+	}
+	updateArgs := strings.Join(flatpakUpdateArgs(offer), " ")
+	for _, expected := range []string{"update", "--user", "--app", "--commit=" + offer.Install.Commit, "org.example.Tool//stable"} {
+		if !strings.Contains(updateArgs, expected) {
+			t.Errorf("Flatpak update args %q missing %q", updateArgs, expected)
+		}
+	}
+	uninstallArgs := strings.Join(flatpakUninstallArgs(offer), " ")
+	if !strings.Contains(uninstallArgs, "uninstall --user") {
+		t.Errorf("Flatpak uninstall args are not user-scoped: %q", uninstallArgs)
+	}
+}
+
+func TestFindFlatpakBranch(t *testing.T) {
+	list := "Application ID\tBranch\norg.example.Other\tstable\norg.example.Tool\tbeta\n"
+	if branch, found, err := findFlatpakBranch(list, "org.example.Tool", "beta"); err != nil || !found || branch != "beta" {
+		t.Fatalf("findFlatpakBranch() = %q, %v, %v", branch, found, err)
+	}
+	if _, found, err := findFlatpakBranch(list, "org.example.Tool", "stable"); err != nil || found {
+		t.Fatalf("branch mismatch matched: found=%v err=%v", found, err)
+	}
+	list += "org.example.Tool\tstable\n"
+	if _, _, err := findFlatpakBranch(list, "org.example.Tool", ""); err == nil {
+		t.Fatal("multiple Flatpak branches were silently selected")
+	}
+}
+
+func TestWizardCommandHelperProcess(t *testing.T) {
+	outputPath := os.Getenv("FM_WIZARD_TEST_OUTPUT")
+	if outputPath == "" {
+		return
+	}
+	if err := os.WriteFile(outputPath, []byte("wizard ran"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWizardCommandRunsInPreparedWorkdir(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	outputPath := filepath.Join(t.TempDir(), "wizard-output")
+	t.Setenv("FM_WIZARD_TEST_OUTPUT", outputPath)
+	offer := catalog.Offer{ID: "io.github.example.wizard", Version: "1.0.0"}
+	output, err := runOfferCommand(context.Background(),
+		[]string{executable, "-test.run=^TestWizardCommandHelperProcess$"},
+		"${WORKDIR}", t.TempDir(), workDir, offer)
+	if err != nil {
+		t.Fatalf("run setup wizard: %v: %s", err, output)
+	}
+	result, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result) != "wizard ran" {
+		t.Fatalf("wizard result = %q", result)
 	}
 }
